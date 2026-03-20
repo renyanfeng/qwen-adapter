@@ -9,13 +9,14 @@
 export class StreamConverter {
   constructor(model = 'qwen-2.5-max') {
     this.model = model;
-    this.messageId = `msg_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    this.messageId = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
     this.contentIndex = 0;
     this.toolCallIndex = 0;
     this.currentToolCalls = new Map();
     this.inputTokens = 0;
     this.outputTokens = 0;
     this.hasStarted = false;
+    this.hasTextBlockStarted = false;
   }
 
   /**
@@ -78,8 +79,9 @@ export class StreamConverter {
     // 处理文本内容
     if (delta?.content) {
       // 首次文本，发送 content_block_start
-      if (this.contentIndex === 0) {
+      if (!this.hasTextBlockStarted) {
         events.push(this.generateContentBlockStart('text', 0));
+        this.hasTextBlockStarted = true;
       }
 
       events.push({

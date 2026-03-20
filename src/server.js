@@ -4,8 +4,7 @@
  */
 
 import express from 'express';
-import chalk from 'chalk';
-import { claudeToOpenAI } from './converters/request.js';
+import { claudeToOpenAI, mapModelName, MODEL_MAPPING } from './converters/request.js';
 import { openAIToClaude } from './converters/response.js';
 import { StreamConverter, formatSSE } from './converters/stream.js';
 
@@ -13,17 +12,60 @@ const QWEN_API = 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/complet
 
 /**
  * 启动代理服务器
+ *
+ * 创建一个 Express 服务器，提供 Anthropic Claude API 兼容的接口，
+ * 自动将请求转发到通义千问 API 并转换响应格式。
+ *
+ * @param {Object} config - 服务器配置
+ * @param {number} [config.port=3000] - 服务器端口
+ * @param {string} [config.host='localhost'] - 服务器主机地址
+ * @param {string} config.apiKey - 通义千问 API Key (必需)
+ * @param {string} [config.model='qwen-turbo'] - 默认模型名称
+ * @param {boolean} [config.verbose=false] - 是否输出详细日志
+ * @param {Function} [config.onRequest] - 请求回调函数 (method, path) => void
+ * @param {Function} [config.onError] - 错误回调函数 (error) => void
+ * @param {Function} [config.onStart] - 服务器启动回调 (address) => void
+ * @returns {Promise<import('express').Application>} Express 应用实例
+ * @throws {TypeError} 如果 config 不是有效对象或缺少 apiKey
+ *
+ * @example
+ * import { startServer } from 'qwen-adapter/server';
+ *
+ * const app = await startServer({
+ *   apiKey: 'sk-xxx',
+ *   port: 3000,
+ *   host: 'localhost',
+ *   model: 'qwen-turbo',
+ *   verbose: true
+ * });
  */
 export async function startServer(config) {
-  const { port, host, apiKey, model } = config;
+  if (!config || typeof config !== 'object') {
+    throw new TypeError('config must be an object');
+  }
+  if (!config.apiKey) {
+    throw new TypeError('config.apiKey is required');
+  }
+
+  const {
+    port = 3000,
+    host = 'localhost',
+    apiKey,
+    model = 'qwen-turbo',
+    verbose = false,
+    onRequest,
+    onError,
+    onStart
+  } = config;
 
   const app = express();
   app.use(express.json({ limit: '10mb' }));
 
-  // 请求日志中间件
+  // 请求日志中间件（仅在 verbose 模式或提供了回调时启用）
   app.use((req, res, next) => {
-    const timestamp = new Date().toISOString();
-    console.log(chalk.gray(`[${timestamp}]`) + chalk.white(` ${req.method}`) + chalk.cyan(` ${req.path}`));
+    if (verbose || onRequest) {
+      if (onRequest) onRequest(req.method, req.path);
+    }
     next();
   });
 
@@ -31,7 +73,7 @@ export async function startServer(config) {
   app.use((req, res, next) => {
     res.header('Access-Control-Allow-Origin', '*');
     res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, anthropic-version');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, anthropic-version, x-api-key');
     if (req.method === 'OPTIONS') {
       return res.sendStatus(200);
     }
@@ -43,62 +85,40 @@ export async function startServer(config) {
     res.json({ status: 'ok', model, provider: 'qwen' });
   });
 
-  // 模型列表 - 返回所有支持的 Claude 模型别名
+  // 模型列表
   app.get('/v1/models', (req, res) => {
-    // Claude 模型别名列表（映射到通义千问）
-    const claudeModels = [
-      // Claude 4.6 系列
-      'claude-opus-4-6', 'claude-opus-4-6[1m]',
-      'claude-sonnet-4-6', 'claude-sonnet-4-6[1m]',
-      'claude-haiku-4-5',
-
-      // Claude 4 系列
-      'claude-opus-4',
-      'claude-sonnet-4',
-      'claude-haiku-4',
-
-      // Claude 3.5 系列
-      'claude-3-5-sonnet',
-      'claude-3-5-haiku',
-      'claude-3-5-sonnet-20241022',
-
-      // Claude 3 系列
-      'claude-3-opus-20240229',
-      'claude-3-sonnet-20240229',
-      'claude-3-haiku-20240307',
-      'claude-3-opus',
-      'claude-3-sonnet',
-      'claude-3-haiku',
-    ];
-
-    // 通义千问原生模型
+    const claudeModels = Object.keys(MODEL_MAPPING);
     const qwenModels = [
       model,
       'qwen-2.5-max', 'qwen-2.5-plus', 'qwen-2.5-turbo',
       'qwen-max', 'qwen-plus', 'qwen-turbo', 'qwen-coder-plus',
-      'qwen-max-longcontext',
     ];
 
-    const allModels = [
-      ...claudeModels.map(id => ({ id, object: 'model', owned_by: 'anthropic' })),
-      ...qwenModels.map(id => ({ id, object: 'model', owned_by: 'qwen' })),
-    ];
-
-    res.json({ data: allModels });
+    res.json({
+      data: [
+        ...claudeModels.map(id => ({
+          id,
+          object: 'model',
+          owned_by: 'anthropic',
+          description: `Mapped to: ${MODEL_MAPPING[id]}`
+        })),
+        ...qwenModels.map(id => ({ id, object: 'model', owned_by: 'qwen' })),
+      ]
+    });
   });
 
-  // 主 API 端点 - Anthropic 兼容
+  // 主 API 端点
   app.post('/v1/messages', async (req, res) => {
     try {
       const claudeReq = req.body;
+      const requestedModel = claudeReq.model || 'claude-opus-4-6';
+      const actualModel = mapModelName(requestedModel);
 
-      // 转换请求
-      const openaiReq = claudeToOpenAI(claudeReq);
-      openaiReq.model = model; // 使用配置的模型
+      const openaiReq = claudeToOpenAI({
+        ...claudeReq,
+        model: actualModel
+      });
 
-      console.log(chalk.blue('  → Converting request...'));
-
-      // 调用通义千问 API
       const response = await fetch(QWEN_API, {
         method: 'POST',
         headers: {
@@ -110,8 +130,8 @@ export async function startServer(config) {
 
       if (!response.ok) {
         const errorText = await response.text();
-        console.error(chalk.red(`  ✗ Qwen API error: ${response.status}`));
-        console.error(chalk.red(`    ${errorText}`));
+        const error = new Error(`Qwen API error: ${response.status} - ${errorText}`);
+        if (onError) onError(error);
         return res.status(response.status).json({
           type: 'error',
           error: {
@@ -121,21 +141,17 @@ export async function startServer(config) {
         });
       }
 
-      // 处理响应
       if (claudeReq.stream) {
-        // 流式响应
-        console.log(chalk.green('  ← Streaming response...'));
-        await handleStreamResponse(response, res, model);
+        await handleStreamResponse(req, response, res, actualModel, requestedModel, onError);
       } else {
-        // 非流式响应
         const data = await response.json();
-        const claudeRes = openAIToClaude(data, model);
-        console.log(chalk.green('  ← Response sent'));
+        const claudeRes = openAIToClaude(data, actualModel);
+        claudeRes.model = requestedModel;
         res.json(claudeRes);
       }
 
     } catch (error) {
-      console.error(chalk.red(`  ✗ Error: ${error.message}`));
+      if (onError) onError(error);
       res.status(500).json({
         type: 'error',
         error: {
@@ -147,31 +163,39 @@ export async function startServer(config) {
   });
 
   // 启动服务器
-  app.listen(port, host, () => {
-    console.log(chalk.green.bold('\n✓ Server started successfully!\n'));
-    console.log(chalk.white('  Endpoint: ') + chalk.cyan(`http://${host}:${port}/v1`));
-    console.log(chalk.white('  Health:   ') + chalk.cyan(`http://${host}:${port}/health`));
-    console.log();
-    console.log(chalk.yellow('  Press Ctrl+C to stop'));
-    console.log();
+  return new Promise((resolve) => {
+    app.listen(port, host, () => {
+      const address = `http://${host}:${port}`;
+      if (onStart) {
+        onStart({ address, port, host, model });
+      }
+      resolve(app);
+    });
   });
 }
 
 /**
  * 处理流式响应
  */
-async function handleStreamResponse(qwenResponse, res, model) {
+async function handleStreamResponse(req, qwenResponse, res, actualModel, requestedModel, onError) {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
 
-  const converter = new StreamConverter(model);
+  const converter = new StreamConverter(actualModel);
   const reader = qwenResponse.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let clientDisconnected = false;
+
+  // 检测客户端断开连接
+  req.on('close', () => {
+    clientDisconnected = true;
+    reader.cancel();
+  });
 
   try {
-    while (true) {
+    while (!clientDisconnected) {
       const { done, value } = await reader.read();
       if (done) break;
 
@@ -182,26 +206,31 @@ async function handleStreamResponse(qwenResponse, res, model) {
       for (const line of lines) {
         if (line.startsWith('data: ')) {
           const data = line.slice(6).trim();
-          if (data === '[DONE]') {
-            continue;
-          }
+          if (data === '[DONE]') continue;
 
           try {
             const chunk = JSON.parse(data);
             const events = converter.convertChunk(chunk);
 
             for (const event of events) {
+              if (event.type === 'message_start' && event.message) {
+                event.message.model = requestedModel;
+              }
               res.write(formatSSE(event));
             }
-          } catch (e) {
+          } catch {
             // 忽略解析错误
           }
         }
       }
     }
   } catch (error) {
-    console.error(chalk.red(`  Stream error: ${error.message}`));
+    // 客户端断开导致的错误不需要上报
+    if (!clientDisconnected && onError) {
+      onError(error);
+    }
   } finally {
+    reader.cancel().catch(() => {});
     res.end();
   }
 }
