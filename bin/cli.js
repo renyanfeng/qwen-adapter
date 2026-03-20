@@ -81,7 +81,7 @@ program
     console.log(chalk.white(`  Host:   `) + chalk.green(options.host));
     console.log(chalk.gray('━'.repeat(40)));
     console.log(chalk.yellow('\nClaude Code 配置:'));
-    console.log(chalk.white('  ANTHROPIC_BASE_URL: ') + chalk.cyan(`http://${options.host}:${options.port}/v1`));
+    console.log(chalk.white('  ANTHROPIC_BASE_URL: ') + chalk.cyan(`http://${options.host}:${options.port}`));
     console.log(chalk.white('  ANTHROPIC_AUTH_TOKEN: ') + chalk.cyan('任意值（如: qwen-key）'));
     console.log();
 
@@ -89,7 +89,23 @@ program
       port: parseInt(options.port),
       host: options.host,
       apiKey,
-      model: options.model
+      model: options.model,
+      verbose: true,
+      onStart: ({ address }) => {
+        console.log(chalk.green.bold('\n✓ Server started successfully!\n'));
+        console.log(chalk.white('  Endpoint: ') + chalk.cyan(address));
+        console.log(chalk.white('  Health:   ') + chalk.cyan(`${address}/health`));
+        console.log();
+        console.log(chalk.yellow('  Press Ctrl+C to stop'));
+        console.log();
+      },
+      onRequest: (method, path) => {
+        const timestamp = new Date().toISOString();
+        console.log(chalk.gray(`[${timestamp}]`) + chalk.white(` ${method}`) + chalk.cyan(` ${path}`));
+      },
+      onError: (error) => {
+        console.error(chalk.red(`Error: ${error.message}`));
+      }
     });
   });
 

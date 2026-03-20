@@ -93,7 +93,7 @@ npx qwen-adapter start -c /path/to/.env
 {
   "env": {
     "ANTHROPIC_AUTH_TOKEN": "qwen-key",
-    "ANTHROPIC_BASE_URL": "http://localhost:3000/v1"
+    "ANTHROPIC_BASE_URL": "http://localhost:3000"
   }
 }
 ```
@@ -225,3 +225,7 @@ MIT
 ## 🤝 贡献
 
 欢迎提交 Issue 和 Pull Request！
+
+## 🔗 相关项目
+
+- [deepseek-adapter](https://www.npmjs.com/package/deepseek-adapter) - DeepSeek 模型适配器，同样支持 Claude Code
